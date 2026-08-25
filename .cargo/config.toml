@@ -1,0 +1,3 @@
+[alias]
+zigbuild-musl-x86_64 = "zigbuild --release --target x86_64-unknown-linux-musl"
+zigbuild-musl-aarch64 = "zigbuild --release --target aarch64-unknown-linux-musl"

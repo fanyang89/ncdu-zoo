@@ -14,6 +14,38 @@ storage. The scan reads a live tree and is not a transactional snapshot.
 cargo build --release
 ```
 
+### Static musl binaries
+
+Install Zig and `cargo-zigbuild`, then add the Rust targets once:
+
+```sh
+cargo install cargo-zigbuild
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+```
+
+Build one architecture directly or with the included Cargo aliases:
+
+```sh
+cargo zigbuild --release --target x86_64-unknown-linux-musl
+cargo zigbuild-musl-x86_64
+cargo zigbuild-musl-aarch64
+```
+
+With [Task](https://taskfile.dev/), build one target or both supported targets:
+
+```sh
+task build-musl
+task build-musl TARGET=aarch64-unknown-linux-musl
+task build-musl-all
+```
+
+The binaries are written to:
+
+```text
+target/x86_64-unknown-linux-musl/release/ncdu-zoo
+target/aarch64-unknown-linux-musl/release/ncdu-zoo
+```
+
 ## Usage
 
 ```sh

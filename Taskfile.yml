@@ -1,0 +1,19 @@
+version: "3"
+
+tasks:
+  build-musl:
+    desc: Build a static musl binary
+    vars:
+      TARGET: '{{default "x86_64-unknown-linux-musl" .TARGET}}'
+    cmds:
+      - cargo zigbuild --release --target {{.TARGET}}
+
+  build-musl-all:
+    desc: Build static musl binaries for x86_64 and aarch64
+    cmds:
+      - task: build-musl
+        vars:
+          TARGET: x86_64-unknown-linux-musl
+      - task: build-musl
+        vars:
+          TARGET: aarch64-unknown-linux-musl
