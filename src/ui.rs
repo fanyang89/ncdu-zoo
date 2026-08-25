@@ -10,12 +10,18 @@ use ratatui::{
     widgets::{Block, Cell, Paragraph, Row, Table, TableState},
 };
 
-use crate::scanner::Node;
+use crate::model::Node;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UiAction {
     Quit,
     Refresh,
+}
+
+#[derive(Clone, Copy)]
+pub struct UiConfig {
+    pub title: &'static str,
+    pub item_label: &'static str,
 }
 
 struct App {
@@ -86,15 +92,15 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub fn run(root: Node) -> Result<UiAction> {
+pub fn run(root: Node, config: UiConfig) -> Result<UiAction> {
     let mut terminal = ratatui::init();
     let _guard = TerminalGuard;
-    run_loop(&mut terminal, App::new(root))
+    run_loop(&mut terminal, App::new(root), config)
 }
 
-fn run_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<UiAction> {
+fn run_loop(terminal: &mut DefaultTerminal, mut app: App, config: UiConfig) -> Result<UiAction> {
     loop {
-        terminal.draw(|frame| render(frame, &app))?;
+        terminal.draw(|frame| render(frame, &app, config))?;
         if !event::poll(Duration::from_millis(250))? {
             continue;
         }
@@ -119,7 +125,7 @@ fn run_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<UiAction> {
     }
 }
 
-fn render(frame: &mut Frame, app: &App) {
+fn render(frame: &mut Frame, app: &App, config: UiConfig) {
     let [summary_area, table_area, help_area] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Fill(1),
@@ -128,8 +134,8 @@ fn render(frame: &mut Frame, app: &App) {
     .areas(frame.area());
     let current = app.current();
 
-    let warning = if current.unreadable_nodes > 0 {
-        format!(" | unreadable: {}", current.unreadable_nodes)
+    let warning = if current.unreadable_items > 0 {
+        format!(" | unreadable: {}", current.unreadable_items)
     } else {
         String::new()
     };
@@ -139,13 +145,14 @@ fn render(frame: &mut Frame, app: &App) {
             Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
         ),
         Span::raw(format!(
-            " | {} | {} znodes{}",
+            " | {} | {} {}{}",
             format_bytes(current.total_bytes),
-            current.total_nodes,
+            current.total_items,
+            config.item_label,
             warning
         )),
     ]))
-    .block(Block::bordered().title(" ncdu-zoo "));
+    .block(Block::bordered().title(format!(" {} ", config.title)));
     frame.render_widget(summary, summary_area);
 
     let rows = current.children.iter().map(|child| {
@@ -156,16 +163,16 @@ fn render(frame: &mut Frame, app: &App) {
         };
         let bar_width = ((percent / 100.0) * 12.0).round() as usize;
         let bar = format!("{:<12}", "#".repeat(bar_width.min(12)));
-        let marker = if child.unreadable_nodes > 0 { "!" } else { " " };
+        let marker = if child.unreadable_items > 0 { "!" } else { " " };
         Row::new([
             Cell::from(format!("{marker} {}/", child.name)),
             Cell::from(format_bytes(child.total_bytes)),
             Cell::from(format!("{percent:5.1}% {bar}")),
-            Cell::from(child.total_nodes.to_string()),
+            Cell::from(child.total_items.to_string()),
             Cell::from(format_bytes(child.own_bytes)),
         ])
     });
-    let header = Row::new(["Name", "Size", "Usage", "Nodes", "Own"])
+    let header = Row::new(["Name", "Size", "Usage", "Items", "Own"])
         .style(Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD))
         .bottom_margin(1);
     let table = Table::new(
@@ -179,7 +186,7 @@ fn render(frame: &mut Frame, app: &App) {
         ],
     )
     .header(header)
-    .block(Block::bordered().title(" Children by total data size "))
+    .block(Block::bordered().title(" Children by total size "))
     .column_spacing(1)
     .row_highlight_style(
         Style::new()

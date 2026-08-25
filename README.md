@@ -1,12 +1,17 @@
-# ncdu-zoo
+# ncdu-kv
 
-`ncdu-zoo` is a read-only, ncdu-like terminal UI for finding large prefixes in
-ZooKeeper. It recursively scans a znode tree, sums each subtree's data bytes,
+`ncdu-kv` is a read-only, ncdu-like terminal UI for finding large prefixes in
+ZooKeeper or an offline LevelDB database. It sums each subtree's value bytes
 and sorts children from largest to smallest.
 
-The reported size is the sum of ZooKeeper `dataLength` values. It excludes path
-names, ACLs, protocol overhead, snapshots, transaction logs, and other server
-storage. The scan reads a live tree and is not a transactional snapshot.
+For ZooKeeper, the reported size is the sum of znode `dataLength` values. It
+excludes path names, ACLs, protocol overhead, snapshots, transaction logs, and
+other server storage. The scan reads a live tree and is not a transactional
+snapshot.
+
+For LevelDB, the reported size is the sum of logical value lengths. Key bytes,
+SST compression, obsolete versions, tombstones, and storage overhead are not
+included.
 
 ## Build
 
@@ -42,24 +47,26 @@ task build-musl-all
 The binaries are written to:
 
 ```text
-target/x86_64-unknown-linux-musl/release/ncdu-zoo
-target/aarch64-unknown-linux-musl/release/ncdu-zoo
+target/x86_64-unknown-linux-musl/release/ncdu-kv
+target/aarch64-unknown-linux-musl/release/ncdu-kv
 ```
 
 ## Usage
 
+### ZooKeeper
+
 ```sh
 # Scan the whole tree
-./target/release/ncdu-zoo --server localhost:2181
+./target/release/ncdu-kv zookeeper --server localhost:2181
 
 # Start at one prefix
-./target/release/ncdu-zoo --server zk1:2181,zk2:2181 --path /services
+./target/release/ncdu-kv zookeeper --server zk1:2181,zk2:2181 --path /services
 
 # Digest authentication (quote to avoid shell interpretation)
-./target/release/ncdu-zoo --server zk1:2181 --auth 'digest:user:password'
+./target/release/ncdu-kv zookeeper --server zk1:2181 --auth 'digest:user:password'
 ```
 
-Options:
+ZooKeeper options:
 
 ```text
 -s, --server <SERVER>                 ZooKeeper connection string [default: localhost:2181]
@@ -68,6 +75,57 @@ Options:
     --session-timeout <SECONDS>        Session timeout [default: 10]
 -c, --concurrency <CONCURRENCY>        Concurrent reads [default: 32]
 ```
+
+### LevelDB
+
+The database must be offline. `ncdu-kv` locks the source, creates a temporary
+shadow, and opens only the shadow so LevelDB recovery or compaction cannot
+modify the source directory. Database files are copied into the shadow; ensure
+the filesystem containing the source or system temporary directory has enough
+free space for a full copy.
+
+Group keys with a delimiter:
+
+```sh
+./target/release/ncdu-kv leveldb \
+  --db-path /data/app.db \
+  --delimiter '/'
+```
+
+Group binary keys by a fixed number of bytes:
+
+```sh
+./target/release/ncdu-kv leveldb \
+  --db-path /data/app.db \
+  --prefix-bytes 2
+```
+
+If a database persisted a custom comparator name but still uses bytewise
+ordering, pass its exact name:
+
+```sh
+./target/release/ncdu-kv leveldb \
+  --db-path /data/app.db \
+  --delimiter ':' \
+  --comparator-name com.example.NamedBytewiseComparator
+```
+
+`--comparator-name` changes only the persisted comparator identity. It does not
+implement custom ordering. Using it for a comparator whose behavior is not
+bytewise can produce incorrect results and is rejected by contract.
+
+LevelDB options:
+
+```text
+    --db-path <DIRECTORY>              Existing offline LevelDB directory
+    --delimiter <DELIMITER>            Key delimiter [default: /]
+    --prefix-bytes <BYTES>             Bytes per prefix level
+    --comparator-name <NAME>           Named comparator with bytewise behavior
+```
+
+`--delimiter` and `--prefix-bytes` are mutually exclusive. Empty and repeated
+delimiter segments are retained. UTF-8 key segments are displayed as quoted
+text; other segments use a `0x...` hexadecimal representation.
 
 Keys:
 

@@ -1,20 +1,49 @@
-mod scanner;
+mod leveldb;
+mod model;
 mod ui;
+mod zookeeper;
 
-use std::{str::FromStr, time::Duration};
+use std::{path::PathBuf, str::FromStr, time::Duration};
 
 use anyhow::{Context, Result, bail};
-use clap::Parser;
+use clap::{Args as ClapArgs, Parser, Subcommand};
 use zookeeper_client::Client;
 
-use crate::{scanner::scan, ui::UiAction};
+use crate::{
+    leveldb::{DelimiterStrategy, FixedBytesStrategy, PrefixStrategy},
+    ui::{UiAction, UiConfig},
+    zookeeper::scan as scan_zookeeper,
+};
+
+const ZOOKEEPER_UI: UiConfig = UiConfig {
+    title: "ncdu-kv: ZooKeeper",
+    item_label: "znodes",
+};
+const LEVELDB_UI: UiConfig = UiConfig {
+    title: "ncdu-kv: LevelDB",
+    item_label: "entries",
+};
 
 #[derive(Debug, Parser)]
 #[command(
     version,
-    about = "Explore ZooKeeper znode data usage in an ncdu-like TUI"
+    about = "Explore ZooKeeper and LevelDB prefix usage in an ncdu-like TUI"
 )]
-struct Args {
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Scan a ZooKeeper znode tree
+    Zookeeper(ZookeeperArgs),
+    /// Scan an offline LevelDB database
+    Leveldb(LeveldbArgs),
+}
+
+#[derive(Debug, ClapArgs)]
+struct ZookeeperArgs {
     /// ZooKeeper connection string, including an optional chroot
     #[arg(short, long, default_value = "localhost:2181")]
     server: String,
@@ -34,6 +63,25 @@ struct Args {
     /// Maximum number of concurrent ZooKeeper reads
     #[arg(short, long, default_value_t = 32)]
     concurrency: usize,
+}
+
+#[derive(Debug, ClapArgs)]
+struct LeveldbArgs {
+    /// Existing offline LevelDB directory
+    #[arg(long, value_name = "DIRECTORY")]
+    db_path: PathBuf,
+
+    /// Split LevelDB keys on this delimiter [default: /]
+    #[arg(long, conflicts_with = "prefix_bytes")]
+    delimiter: Option<String>,
+
+    /// Split LevelDB keys into chunks of this many bytes
+    #[arg(long, conflicts_with = "delimiter")]
+    prefix_bytes: Option<usize>,
+
+    /// Override the persisted comparator name while retaining bytewise behavior
+    #[arg(long)]
+    comparator_name: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,21 +109,31 @@ impl FromStr for Auth {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args = Args::parse();
-    validate_args(&args)?;
+    match Cli::parse().command {
+        Command::Zookeeper(args) => {
+            validate_zookeeper_args(&args)?;
+            run_zookeeper(&args).await
+        }
+        Command::Leveldb(args) => {
+            validate_leveldb_args(&args)?;
+            run_leveldb(&args)
+        }
+    }
+}
 
-    let client = connect(&args).await?;
+async fn run_zookeeper(args: &ZookeeperArgs) -> Result<()> {
+    let client = connect(args).await?;
     loop {
         eprintln!("Scanning {} on {} ...", args.path, args.server);
-        let tree = scan(&client, &args.path, args.concurrency)
+        let tree = scan_zookeeper(&client, &args.path, args.concurrency)
             .await
             .with_context(|| format!("failed to scan {}", args.path))?;
         eprintln!(
             "Scanned {} znodes ({} unreadable).",
-            tree.total_nodes, tree.unreadable_nodes
+            tree.total_items, tree.unreadable_items
         );
 
-        if ui::run(tree)? == UiAction::Quit {
+        if ui::run(tree, ZOOKEEPER_UI)? == UiAction::Quit {
             break;
         }
     }
@@ -83,7 +141,31 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn validate_args(args: &Args) -> Result<()> {
+fn run_leveldb(args: &LeveldbArgs) -> Result<()> {
+    let db_path = &args.db_path;
+    let strategy: Box<dyn PrefixStrategy> = match args.prefix_bytes {
+        Some(width) => Box::new(FixedBytesStrategy::new(width)?),
+        None => Box::new(DelimiterStrategy::new(
+            args.delimiter.as_deref().unwrap_or("/").as_bytes().to_vec(),
+        )?),
+    };
+    let comparator_name = leveldb::comparator_name(args.comparator_name.as_deref())?;
+
+    loop {
+        eprintln!("Scanning offline LevelDB {} ...", db_path.display());
+        let tree = leveldb::scan(db_path, strategy.as_ref(), comparator_name)
+            .with_context(|| format!("failed to scan LevelDB {}", db_path.display()))?;
+        eprintln!("Scanned {} LevelDB entries.", tree.total_items);
+
+        if ui::run(tree, LEVELDB_UI)? == UiAction::Quit {
+            break;
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_zookeeper_args(args: &ZookeeperArgs) -> Result<()> {
     if !args.path.starts_with('/') {
         bail!("path must be absolute: {}", args.path);
     }
@@ -99,7 +181,20 @@ fn validate_args(args: &Args) -> Result<()> {
     Ok(())
 }
 
-async fn connect(args: &Args) -> Result<Client> {
+fn validate_leveldb_args(args: &LeveldbArgs) -> Result<()> {
+    if matches!(args.prefix_bytes, Some(0)) {
+        bail!("prefix bytes must be greater than zero");
+    }
+    if matches!(args.delimiter.as_deref(), Some("")) {
+        bail!("delimiter must not be empty");
+    }
+    if let Some(name) = args.comparator_name.as_deref() {
+        leveldb::validate_comparator_name(name)?;
+    }
+    Ok(())
+}
+
+async fn connect(args: &ZookeeperArgs) -> Result<Client> {
     let mut connector = Client::connector()
         .with_session_timeout(Duration::from_secs(args.session_timeout))
         .with_readonly(true);
@@ -125,13 +220,24 @@ mod tests {
 
     #[test]
     fn rejects_relative_path() {
-        let args = Args {
+        let args = ZookeeperArgs {
             server: "localhost:2181".to_owned(),
             path: "services".to_owned(),
             auth: vec![],
             session_timeout: 10,
             concurrency: 32,
         };
-        assert!(validate_args(&args).is_err());
+        assert!(validate_zookeeper_args(&args).is_err());
+    }
+
+    #[test]
+    fn rejects_zero_width_leveldb_prefix() {
+        let args = LeveldbArgs {
+            db_path: "/tmp/db".into(),
+            delimiter: None,
+            prefix_bytes: Some(0),
+            comparator_name: None,
+        };
+        assert!(validate_leveldb_args(&args).is_err());
     }
 }

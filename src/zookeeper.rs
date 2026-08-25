@@ -4,16 +4,7 @@ use anyhow::{Result, anyhow};
 use futures::{StreamExt, stream::FuturesUnordered};
 use zookeeper_client::Client;
 
-#[derive(Debug)]
-pub struct Node {
-    pub name: String,
-    pub path: String,
-    pub own_bytes: u64,
-    pub total_bytes: u64,
-    pub total_nodes: u64,
-    pub unreadable_nodes: u64,
-    pub children: Vec<Node>,
-}
+use crate::model::Node;
 
 #[derive(Debug)]
 struct RawNode {
@@ -96,11 +87,11 @@ fn build_tree(path: &str, nodes: &mut HashMap<String, RawNode>) -> Result<Node> 
         path: path.to_owned(),
         own_bytes: raw.own_bytes,
         total_bytes: raw.own_bytes + children.iter().map(|child| child.total_bytes).sum::<u64>(),
-        total_nodes: 1 + children.iter().map(|child| child.total_nodes).sum::<u64>(),
-        unreadable_nodes: u64::from(raw.unreadable)
+        total_items: 1 + children.iter().map(|child| child.total_items).sum::<u64>(),
+        unreadable_items: u64::from(raw.unreadable)
             + children
                 .iter()
-                .map(|child| child.unreadable_nodes)
+                .map(|child| child.unreadable_items)
                 .sum::<u64>(),
         children,
     })
@@ -165,8 +156,8 @@ mod tests {
 
         let root = build_tree("/", &mut nodes).unwrap();
         assert_eq!(root.total_bytes, 19);
-        assert_eq!(root.total_nodes, 4);
-        assert_eq!(root.unreadable_nodes, 1);
+        assert_eq!(root.total_items, 4);
+        assert_eq!(root.unreadable_items, 1);
         assert_eq!(root.children[0].name, "large");
         assert_eq!(root.children[0].total_bytes, 12);
     }
