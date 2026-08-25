@@ -1,13 +1,15 @@
 # ncdu-kv
 
 `ncdu-kv` is a read-only, ncdu-like terminal UI for finding large prefixes in
-ZooKeeper or an offline LevelDB database. It sums each subtree's value bytes
-and sorts children from largest to smallest.
+ZooKeeper, an offline ZooKeeper server database, or an offline LevelDB
+database. It sums each subtree's value bytes and sorts children from largest to
+smallest.
 
 For ZooKeeper, the reported size is the sum of znode `dataLength` values. It
 excludes path names, ACLs, protocol overhead, snapshots, transaction logs, and
-other server storage. The scan reads a live tree and is not a transactional
-snapshot.
+other server storage. The online scan reads a live tree and is not a
+transactional snapshot. The offline scan restores the latest valid server
+snapshot and replays newer transactions before calculating the same totals.
 
 For LevelDB, the reported size is the sum of logical value lengths. Key bytes,
 SST compression, obsolete versions, tombstones, and storage overhead are not
@@ -75,6 +77,46 @@ ZooKeeper options:
     --session-timeout <SECONDS>        Session timeout [default: 10]
 -c, --concurrency <CONCURRENCY>        Concurrent reads [default: 32]
 ```
+
+### Offline ZooKeeper database
+
+Use a stopped server's directories or a filesystem-consistent copy. Copying
+`dataDir` and `dataLogDir` separately from a running server can produce a state
+that cannot be restored consistently. `ncdu-kv` opens the files read-only and
+does not create a shadow copy.
+
+When ZooKeeper uses the same directory for snapshots and transaction logs:
+
+```sh
+./target/release/ncdu-kv zookeeper-db \
+  --data-dir /var/lib/zookeeper
+```
+
+When `dataLogDir` is configured separately:
+
+```sh
+./target/release/ncdu-kv zookeeper-db \
+  --data-dir /var/lib/zookeeper \
+  --data-log-dir /var/log/zookeeper \
+  --path /services
+```
+
+The directory arguments match ZooKeeper's `dataDir` and `dataLogDir`
+configuration values. `ncdu-kv` reads their `version-2` subdirectories. It
+supports ZooKeeper 3.4 through 3.9 persistence records and uncompressed,
+gzip-compressed, and Snappy-compressed snapshots.
+
+Offline ZooKeeper options:
+
+```text
+    --data-dir <DIRECTORY>              dataDir containing version-2 snapshots
+    --data-log-dir <DIRECTORY>          dataLogDir; defaults to dataDir
+-p, --path <PATH>                       Root znode to display [default: /]
+    --max-buffer-bytes <BYTES>          Maximum Jute buffer or transaction size [default: 16777216]
+```
+
+Increase `--max-buffer-bytes` when the source cluster used a larger custom
+`jute.maxbuffer` value.
 
 ### LevelDB
 
